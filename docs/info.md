@@ -1,20 +1,11 @@
-<!---
-
-This file is used to generate your project datasheet. Please fill in the information below and delete any unused
-sections.
-
-You can also include images in this folder and reference them in the markdown. Each image must be less than
-512 kb in size, and the combined size of all images must be less than 1 MB.
--->
-
 ## How it works
 
-Explain how your project works
+A small programmable pin engine with 16 instructions. SET drives four output pins and waits a chosen number of cycles. JMP jumps to another instruction.
 
 ## How to test
 
-Explain how to use your project
+Reset the chip with run low. For each instruction, send the low byte and then the high byte on ui[7:0], pulsing the write strobe (uio[0]) for each byte. Then set run (uio[1]) high and watch uo[3:0].
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+A logic analyzer or oscilloscope (optional).
