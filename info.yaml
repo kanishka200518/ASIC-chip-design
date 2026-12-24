@@ -24,7 +24,7 @@ project:
 pinout:
   ui[0]: "program data 0"
   ui[1]: "program data 1"
-  ui[2]: "program data 2"
+  uio[2]: "show received byte"
   ui[3]: "program data 3"
   ui[4]: "program data 4"
   ui[5]: "program data 5"
