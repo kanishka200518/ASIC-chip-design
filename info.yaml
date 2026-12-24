@@ -24,7 +24,7 @@ project:
 pinout:
   ui[0]: "program data 0"
   ui[1]: "program data 1"
-  uio[2]: "show received byte"
+  ui[2]: "program data 2"
   ui[3]: "program data 3"
   ui[4]: "program data 4"
   ui[5]: "program data 5"
@@ -42,13 +42,14 @@ pinout:
 
   uio[0]: "write strobe"
   uio[1]: "run"
-  uio[2]: ""
+  uio[2]: "show received byte"
   uio[3]: ""
   uio[4]: ""
   uio[5]: ""
   uio[6]: ""
   uio[7]: ""
 
+ 
  
 
   # Bidirectional pins
