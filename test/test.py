@@ -85,3 +85,40 @@ async def test_uart_tx(dut):
         await FallingEdge(dut.clk)
 
     assert frame == [0] + data + [1], frame
+
+
+@cocotb.test()
+async def test_uart_rx(dut):
+    """Receive the letter K as UART 8N1, again using only a program."""
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
+    dut.ena.value = 1
+    dut.ui_in.value = 0
+    dut.uio_in.value = 0
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 5)
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 1
+
+    bit_cycles = 521
+    program = [
+        0xA000 | (1 << 12),  # WAIT for ui[0] high (idle)
+        0xA000,              # WAIT for ui[0] low (start bit)
+        779,                 # SET: delay to the middle of data bit 0
+    ]
+    program += [0xC000 | ((bit_cycles - 1) << 3)] * 8  # IN ui[0], 8 times
+    program += [0x8000]      # JMP 0
+    for word in program:
+        await load(dut, word)
+
+    dut.ui_in.value = 1      # idle line
+    dut.uio_in.value = 0b110  # run, and show the received byte
+    await ClockCycles(dut.clk, bit_cycles)
+    await FallingEdge(dut.clk)
+
+    for char in (ord("K"), 0xA5):
+        frame = [0] + [(char >> i) & 1 for i in range(8)] + [1]
+        for level in frame:
+            dut.ui_in.value = level
+            await ClockCycles(dut.clk, bit_cycles)
+            await FallingEdge(dut.clk)
+        assert int(dut.uo_out.value) == char, hex(int(dut.uo_out.value))
