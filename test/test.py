@@ -41,7 +41,7 @@ async def test_project(dut):
         await FallingEdge(dut.clk)
 
     # exact timing: 5 cycles high, 4 cycles low, repeated
-    assert seen == ([1] * 6 + [0] * 4) * 3, seen
+    assert seen == ([1] * 5 + [0] * 4) * 3, seen
 
 
 @cocotb.test()
