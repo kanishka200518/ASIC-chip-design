@@ -34,7 +34,7 @@ pinout:
   uo[1]: "protocol out 1"
   uo[2]: "protocol out 2"
   uo[3]: "protocol out 3"
-  uo[4]: ""
+  uo[4]: "need next byte"
   uo[5]: ""
   uo[6]: ""
   uo[7]: ""

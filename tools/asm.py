@@ -7,7 +7,9 @@
     in   PIN [, DELAY]           read ui[PIN] into the received byte
     pin  PIN, high|low [, DELAY] change one output only
     out  PIN [, DELAY [, lsb|msb]]  send the next bit of the transmit byte
-    loop LABEL, COUNT            run the block COUNT times (no nesting)
+    loop LABEL, COUNT [, outer]  run the block COUNT times; use 'outer' for
+                                 a loop that contains another loop
+    pull                         wait for the next transmit byte
     # comment          name:     label
 """
 import re
@@ -30,12 +32,14 @@ def encode(line, labels):
     op, *args = line.replace(",", " ").split()
     op = op.lower()
     counts = {"set": (2,), "jmp": (1,), "wait": (2, 3), "in": (1, 2),
-              "pin": (2, 3), "out": (1, 2, 3), "loop": (2,)}
+              "pin": (2, 3), "out": (1, 2, 3), "loop": (2, 3), "pull": (0,)}
     if op not in counts:
         raise ValueError(f"unknown instruction '{op}'")
     if len(args) not in counts[op]:
         raise ValueError(f"wrong number of operands for '{op}'")
 
+    if op == "pull":
+        return 0x8400
     if op == "set":
         return number(args[0], "value", 15) << 11 | number(args[1], "delay", 2047)
     if op in ("jmp", "loop"):
@@ -47,7 +51,10 @@ def encode(line, labels):
         count = number(args[1], "count", 16)
         if count == 0:
             raise ValueError("count must be at least 1")
-        return 0x9000 | (count - 1) << 8 | target
+        outer = len(args) == 3
+        if outer and args[2].lower() != "outer":
+            raise ValueError(f"expected 'outer', not '{args[2]}'")
+        return 0x9000 | (count - 1) << 8 | outer << 4 | target
     if op == "pin":
         pin = number(args[0], "output pin", 3)
         level = args[1].lower()

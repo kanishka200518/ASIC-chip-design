@@ -3,7 +3,10 @@
 // Tiny programmable pin engine: 16 instructions, held in flip-flops for now
 //   SET: bit15=0, bits14:11 = value for uo_out[3:0], bits10:0 = extra wait cycles
 //   JMP:  bits15:13=100, bit12=0, bit11=0, bits3:0 = target address
-//   LOOP: bits15:13=100, bit12=1, bits11:8 = count-1, bits3:0 = target address
+//   LOOP: bits15:13=100, bit12=1, bits11:8 = count-1, bit4 = outer counter,
+//         bits3:0 = target address
+//   PULL: bits15:13=100, bit12=0, bit11=0, bit10=1: wait for a new transmit
+//         byte; uo[4] is high while waiting
 //   PIN:  bits15:13=100, bit12=0, bit11=1, bits10:9 = pin, bit8 = level,
 //         bits7:0 = extra cycles (changes one output, leaves the others)
 //   OUT:  bits15:13=111, bit12 = msb first, bits11:10 = pin,
@@ -39,11 +42,18 @@ module tt_um_example (
   reg [7:0]  rx;         // received byte
   reg [7:0]  tx;         // transmit byte, rotates as it is sent
   reg [3:0]  loop_cnt;
+  reg [3:0]  outer_cnt;  // second counter, so loops can nest once
+  reg [7:0]  tx_buf;     // next byte from the host
+  reg        tx_full;    // tx_buf has not been pulled yet
   reg [1:0]  od;         // open-drain lines, 1 = released
 
   wire        wr_edge = wr_sync[1] & ~wr_sync[2];
   wire        run     = run_sync[1];
   wire [15:0] instr   = mem[pc];
+
+  wire is_pull = instr[15:13] == 3'b100 && instr[12:10] == 3'b001;
+  wire need_byte = run && wait_cnt == 0 && is_pull && !tx_full;
+  wire [3:0] count = instr[4] ? outer_cnt : loop_cnt;
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -60,6 +70,9 @@ module tt_um_example (
       tx       <= 0;
       loop_cnt <= 0;
       od       <= 2'b11;
+      outer_cnt <= 0;
+      tx_buf   <= 0;
+      tx_full  <= 0;
     end else begin
       in_meta  <= uio_in[6] ? {ui_in[7:2], uio_in[5:4]} : ui_in;
       in_sync  <= in_meta;
@@ -70,6 +83,7 @@ module tt_um_example (
         wait_cnt <= 0;
         pins     <= 0;
         loop_cnt <= 0;
+        outer_cnt <= 0;
         od       <= 2'b11;
         if (wr_edge && uio_in[3]) begin
           tx <= ui_in;
@@ -110,18 +124,26 @@ module tt_um_example (
             end
             default: begin
               if (instr[12]) begin              // LOOP
-                if (loop_cnt != instr[11:8]) begin
-                  loop_cnt <= loop_cnt + 1'b1;
-                  pc       <= instr[3:0];
+                if (count != instr[11:8]) begin
+                  if (instr[4]) outer_cnt <= count + 1'b1;
+                  else          loop_cnt  <= count + 1'b1;
+                  pc <= instr[3:0];
                 end else begin
-                  loop_cnt <= 0;
-                  pc       <= pc + 1'b1;
+                  if (instr[4]) outer_cnt <= 0;
+                  else          loop_cnt  <= 0;
+                  pc <= pc + 1'b1;
                 end
               end else if (instr[11]) begin     // PIN
                 pins[instr[10:9]] <= instr[8];
                 if (!instr[10]) od[instr[9]] <= instr[8];
                 wait_cnt <= {3'b0, instr[7:0]};
                 pc       <= pc + 1'b1;
+              end else if (instr[10]) begin     // PULL
+                if (tx_full) begin
+                  tx      <= tx_buf;
+                  tx_full <= 0;
+                  pc      <= pc + 1'b1;
+                end
               end else begin                    // JMP
                 pc <= instr[3:0];
               end
@@ -129,10 +151,15 @@ module tt_um_example (
           endcase
         end
       end
+      // the host may hand over a byte at any time, running or stopped
+      if (wr_edge && uio_in[3]) begin
+        tx_buf  <= ui_in;
+        tx_full <= 1'b1;
+      end
     end
   end
 
-  assign uo_out  = uio_in[2] ? rx : {4'b0, pins};
+  assign uo_out  = uio_in[2] ? rx : {3'b0, need_byte, pins};
   assign uio_out = 8'b0;
   // only ever pull low (uio_out is 0); external resistors pull the lines high
   assign uio_oe  = {2'b0, {2{uio_in[6] & run}} & ~od, 4'b0};

@@ -306,3 +306,100 @@ async def test_i2c_write(dut):
         await FallingEdge(dut.clk)
         ack_bit = int(dut.uo_out.value) >> 7
         assert ack_bit == (0 if answer else 1), ack_bit
+
+
+# programs/uart_stream.asm
+UART_STREAM = [0x0A08, 0x8400, 0x0208, 0xE207, 0x9703, 0x0A08, 0x8001]
+# programs/i2c_reg_write.asm
+I2C_REG = [0x88FF, 0x8A96, 0x8400, 0xF0DC, 0x8BFF, 0x8A96, 0x9703, 0x8996, 0x8B96, 0xC4B0, 0x8A96, 0x9212, 0x8896, 0x8BFF, 0x8900, 0x800F]
+
+
+async def give(dut, byte, mode):
+    """Hand one byte to a running program."""
+    dut.ui_in.value = byte
+    dut.uio_in.value = mode | 0b1001
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    dut.uio_in.value = mode | 0b1000
+    await ClockCycles(dut.clk, 2)
+    await FallingEdge(dut.clk)
+    dut.uio_in.value = mode
+
+
+@cocotb.test()
+async def test_uart_stream(dut):
+    """Several bytes, with the program waiting for each one."""
+    await start(dut, UART_STREAM, 0x4B)
+    dut.uio_in.value = 0b10
+    for index, char in enumerate((0x4B, 0x00, 0xA7)):
+        if index:
+            for _ in range(3000):
+                await FallingEdge(dut.clk)
+                if int(dut.uo_out.value) & 0x10:
+                    break
+            else:
+                assert False, "never asked for the next byte"
+            assert int(dut.uo_out.value) & 1, "line must idle high while waiting"
+            await give(dut, char, 0b10)
+        # after give() the start bit is already under way, so only look for low
+        for wanted in ((0,) if index else (1, 0)):
+            for _ in range(1100):
+                await FallingEdge(dut.clk)
+                if int(dut.uo_out.value) & 1 == wanted:
+                    break
+            else:
+                assert False, f"output never became {wanted}"
+        await ClockCycles(dut.clk, 260)
+        await FallingEdge(dut.clk)
+        frame = []
+        for _ in range(10):
+            frame.append(int(dut.uo_out.value) & 1)
+            if len(frame) < 10:
+                await ClockCycles(dut.clk, 521)
+                await FallingEdge(dut.clk)
+        assert frame == [0] + [(char >> i) & 1 for i in range(8)] + [1], frame
+
+
+@cocotb.test()
+async def test_i2c_register_write(dut):
+    """Three bytes in one I2C transaction, each acknowledged or not."""
+    for answers in ([True, True, True], [True, False, True]):
+        send = [0xA0, 0x10, 0x5C]
+        await start(dut, I2C_REG, send[0])
+        mode = 0b01000010
+        sda = scl = 1
+        dut.uio_in.value = mode | 0b00110000
+        got, bits, clocks, device_low = [], [], 0, False
+        next_byte, starts, stops = 1, 0, 0
+        for _ in range(30000):
+            await FallingEdge(dut.clk)
+            oe = int(dut.uio_oe.value)
+            last_sda, last_scl = sda, scl
+            sda = 0 if (oe & 0x10) or device_low else 1
+            scl = 0 if oe & 0x20 else 1
+            if scl and last_scl and last_sda and not sda:
+                starts += 1
+            if scl and last_scl and sda and not last_sda:
+                stops += 1
+            if scl and not last_scl and starts and len(got) < 3:
+                if clocks < 8:
+                    bits.append(sda)
+                clocks += 1
+            if last_scl and not scl:
+                if clocks == 8:
+                    device_low = answers[len(got)]
+                elif clocks == 9:
+                    device_low = False
+                    got.append(int("".join(map(str, bits)), 2))
+                    bits, clocks = [], 0
+            dut.uio_in.value = mode | (sda << 4) | (scl << 5)
+            if int(dut.uo_out.value) & 0x10 and next_byte < 3:
+                await give(dut, send[next_byte], mode | (sda << 4) | (scl << 5))
+                next_byte += 1
+        assert got == send, got
+        assert (starts, stops) == (1, 1), (starts, stops)
+        dut.uio_in.value = mode | 0b00110100
+        await FallingEdge(dut.clk)
+        rx = int(dut.uo_out.value)
+        acks = [(rx >> i) & 1 for i in (5, 6, 7)]
+        assert acks == [0 if a else 1 for a in answers], acks
