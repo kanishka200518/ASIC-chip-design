@@ -10,11 +10,15 @@
 //         bits9:0 = extra cycles (sends the next bit of the transmit byte)
 //   WAIT: bits15:13=101, bit12 = level, bits11:3 = extra cycles, bits2:0 = ui pin
 //   IN:   bits15:13=110, bits12:3 = extra cycles, bits2:0 = ui pin
-//         (shifts the pin into the receive byte, least significant bit first)
+//         (shifts the pin into the receive byte; uio[7] high = msb first)
+//
+// Open-drain mode (uio[6] high), for buses such as I2C:
+//   outputs 0 and 1 also control uio[4] (SDA) and uio[5] (SCL): 0 pulls the
+//   line low, 1 releases it. Inputs 0 and 1 then read uio[4] and uio[5].
 module tt_um_example (
     input  wire [7:0] ui_in,    // program byte when stopped, inputs when running
     output wire [7:0] uo_out,   // protocol outputs
-    input  wire [7:0] uio_in,   // [0] = write strobe, [1] = run, [2] = show rx, [3] = load tx
+    input  wire [7:0] uio_in,   // [3:0] control, [5:4] open-drain lines, [7:6] modes
     output wire [7:0] uio_out,
     output wire [7:0] uio_oe,
     input  wire       ena,
@@ -35,6 +39,7 @@ module tt_um_example (
   reg [7:0]  rx;         // received byte
   reg [7:0]  tx;         // transmit byte, rotates as it is sent
   reg [3:0]  loop_cnt;
+  reg [1:0]  od;         // open-drain lines, 1 = released
 
   wire        wr_edge = wr_sync[1] & ~wr_sync[2];
   wire        run     = run_sync[1];
@@ -54,8 +59,9 @@ module tt_um_example (
       rx       <= 0;
       tx       <= 0;
       loop_cnt <= 0;
+      od       <= 2'b11;
     end else begin
-      in_meta  <= ui_in;
+      in_meta  <= uio_in[6] ? {ui_in[7:2], uio_in[5:4]} : ui_in;
       in_sync  <= in_meta;
       wr_sync  <= {wr_sync[1:0], uio_in[0]};
       run_sync <= {run_sync[0], uio_in[1]};
@@ -64,6 +70,7 @@ module tt_um_example (
         wait_cnt <= 0;
         pins     <= 0;
         loop_cnt <= 0;
+        od       <= 2'b11;
         if (wr_edge && uio_in[3]) begin
           tx <= ui_in;
         end else if (wr_edge) begin
@@ -77,6 +84,7 @@ module tt_um_example (
           wait_cnt <= wait_cnt - 1'b1;
         end else if (!instr[15]) begin          // SET
           pins     <= instr[14:11];
+          od       <= instr[12:11];
           wait_cnt <= instr[10:0];
           pc       <= pc + 1'b1;
         end else begin
@@ -88,12 +96,14 @@ module tt_um_example (
               end
             end
             2'b10: begin                        // IN
-              rx       <= {in_sync[instr[2:0]], rx[7:1]};
+              rx       <= uio_in[7] ? {rx[6:0], in_sync[instr[2:0]]}
+                                    : {in_sync[instr[2:0]], rx[7:1]};
               wait_cnt <= {1'b0, instr[12:3]};
               pc       <= pc + 1'b1;
             end
             2'b11: begin                        // OUT
               pins[instr[11:10]] <= instr[12] ? tx[7] : tx[0];
+              if (!instr[11]) od[instr[10]] <= instr[12] ? tx[7] : tx[0];
               tx       <= instr[12] ? {tx[6:0], tx[7]} : {tx[0], tx[7:1]};
               wait_cnt <= {1'b0, instr[9:0]};
               pc       <= pc + 1'b1;
@@ -109,6 +119,7 @@ module tt_um_example (
                 end
               end else if (instr[11]) begin     // PIN
                 pins[instr[10:9]] <= instr[8];
+                if (!instr[10]) od[instr[9]] <= instr[8];
                 wait_cnt <= {3'b0, instr[7:0]};
                 pc       <= pc + 1'b1;
               end else begin                    // JMP
@@ -123,7 +134,8 @@ module tt_um_example (
 
   assign uo_out  = uio_in[2] ? rx : {4'b0, pins};
   assign uio_out = 8'b0;
-  assign uio_oe  = 8'b0;
+  // only ever pull low (uio_out is 0); external resistors pull the lines high
+  assign uio_oe  = {2'b0, {2{uio_in[6] & run}} & ~od, 4'b0};
 
-  wire _unused = &{ena, uio_in[7:4], 1'b0};
+  wire _unused = &{ena, 1'b0};
 endmodule

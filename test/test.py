@@ -235,3 +235,74 @@ async def test_spi_tx(dut):
             last_sck = sck
         assert bits == [(char >> i) & 1 for i in range(7, -1, -1)], bits
         assert int(dut.uo_out.value) & 4, "chip select not released"
+
+
+# programs/spi_duplex.asm
+SPI_DUPLEX = [0x2004, 0x8C04, 0xF002, 0x8B00, 0xC010, 0x8A00, 0x9702, 0x8D00, 0x8008]
+# programs/i2c_write.asm
+I2C_WRITE = [0x192C, 0x88FF, 0x8A96, 0xF0DC, 0x8BFF, 0x8A96, 0x9703, 0x8996, 0x8B96, 0xC4B0, 0x8A96, 0x8896, 0x8BFF, 0x8900, 0x800E]
+
+
+@cocotb.test()
+async def test_spi_duplex(dut):
+    """Send and receive a byte at the same time, MSB first."""
+    await start(dut, SPI_DUPLEX, 0)
+    for sent, reply in ((0x4B, 0xC2), (0xA7, 0x01), (0x01, 0x80)):
+        await load_tx(dut, sent)
+        dut.ui_in.value = 0
+        dut.uio_in.value = 0b10000010  # msb first + run
+        got, to_send, last_sck, last_cs = [], [], 0, 1
+        for _ in range(200):
+            await FallingEdge(dut.clk)
+            out = int(dut.uo_out.value)
+            sck, cs = (out >> 1) & 1, (out >> 2) & 1
+            if last_cs and not cs:  # selected: device puts out its first bit
+                to_send = [(reply >> i) & 1 for i in range(7, -1, -1)]
+                dut.ui_in.value = to_send.pop(0)
+            if sck and not last_sck:
+                got.append(out & 1)
+            if last_sck and not sck and to_send:
+                dut.ui_in.value = to_send.pop(0)
+            last_sck, last_cs = sck, cs
+        assert got == [(sent >> i) & 1 for i in range(7, -1, -1)], got
+        dut.uio_in.value = 0b10000110  # show received byte
+        await FallingEdge(dut.clk)
+        assert int(dut.uo_out.value) == reply, hex(int(dut.uo_out.value))
+
+
+@cocotb.test()
+async def test_i2c_write(dut):
+    """A model I2C device receives a byte and answers (or stays silent)."""
+    await start(dut, I2C_WRITE, 0)
+    for byte, answer in ((0xA0, True), (0x52, False)):
+        await load_tx(dut, byte)
+        mode = 0b01000010  # open-drain mode + run
+        dut.uio_in.value = mode | 0b00110000
+        bits, device_low, last_scl, last_sda = [], False, 1, 1
+        started = stopped = False
+        for _ in range(9000):
+            await FallingEdge(dut.clk)
+            oe = int(dut.uio_oe.value)
+            assert oe & 0b11001111 == 0 and int(dut.uio_out.value) == 0
+            sda = 0 if (oe & 0x10) or device_low else 1
+            scl = 0 if oe & 0x20 else 1
+            if scl and last_scl and last_sda and not sda:
+                started = True
+            if scl and last_scl and sda and not last_sda:
+                stopped = True
+            if started and scl and not last_scl and len(bits) < 8:
+                bits.append(sda)
+            if last_scl and not scl and len(bits) == 8:
+                device_low = answer and not device_low  # ACK for one clock
+                if not device_low:
+                    bits.append(None)
+                elif not answer:
+                    bits.append(None)
+            last_scl, last_sda = scl, sda
+            dut.uio_in.value = mode | (sda << 4) | (scl << 5)
+        assert started and stopped
+        assert bits[:8] == [(byte >> i) & 1 for i in range(7, -1, -1)], bits
+        dut.uio_in.value = mode | 0b00110100  # show received byte
+        await FallingEdge(dut.clk)
+        ack_bit = int(dut.uo_out.value) >> 7
+        assert ack_bit == (0 if answer else 1), ack_bit
