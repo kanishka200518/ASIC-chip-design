@@ -1,10 +1,10 @@
 `default_nettype none
 
-// Tiny programmable pin engine: 16 instructions, held in flip-flops for now
+// Tiny programmable pin engine: 32 instructions, held in flip-flops for now
 //   SET: bit15=0, bits14:11 = value for uo_out[3:0], bits10:0 = extra wait cycles
-//   JMP:  bits15:13=100, bit12=0, bit11=0, bits3:0 = target address
-//   LOOP: bits15:13=100, bit12=1, bits11:8 = count-1, bit4 = outer counter,
-//         bits3:0 = target address
+//   JMP:  bits15:13=100, bit12=0, bit11=0, bits4:0 = target address
+//   LOOP: bits15:13=100, bit12=1, bits11:8 = count-1, bit5 = outer counter,
+//         bits4:0 = target address
 //   PULL: bits15:13=100, bit12=0, bit11=0, bit10=1: wait for a new transmit
 //         byte; uo[4] is high while waiting
 //   PIN:  bits15:13=100, bit12=0, bit11=1, bits10:9 = pin, bit8 = level,
@@ -28,10 +28,10 @@ module tt_um_example (
     input  wire       clk,
     input  wire       rst_n
 );
-  reg [15:0] mem [0:15];
-  reg [4:0]  waddr;      // byte address while loading
+  reg [15:0] mem [0:31];
+  reg [5:0]  waddr;      // byte address while loading
   reg [7:0]  low_byte;
-  reg [3:0]  pc;
+  reg [4:0]  pc;
   reg [10:0] wait_cnt;
   reg [3:0]  pins;
   reg [2:0]  wr_sync;
@@ -53,7 +53,7 @@ module tt_um_example (
 
   wire is_pull = instr[15:13] == 3'b100 && instr[12:10] == 3'b001;
   wire need_byte = run && wait_cnt == 0 && is_pull && !tx_full;
-  wire [3:0] count = instr[4] ? outer_cnt : loop_cnt;
+  wire [3:0] count = instr[5] ? outer_cnt : loop_cnt;
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -89,7 +89,7 @@ module tt_um_example (
           tx <= ui_in;
         end else if (wr_edge) begin
           if (!waddr[0]) low_byte <= ui_in;
-          else mem[waddr[4:1]] <= {ui_in, low_byte};
+          else mem[waddr[5:1]] <= {ui_in, low_byte};
           waddr <= waddr + 1'b1;
         end
       end else begin
@@ -125,11 +125,11 @@ module tt_um_example (
             default: begin
               if (instr[12]) begin              // LOOP
                 if (count != instr[11:8]) begin
-                  if (instr[4]) outer_cnt <= count + 1'b1;
+                  if (instr[5]) outer_cnt <= count + 1'b1;
                   else          loop_cnt  <= count + 1'b1;
-                  pc <= instr[3:0];
+                  pc <= instr[4:0];
                 end else begin
-                  if (instr[4]) outer_cnt <= 0;
+                  if (instr[5]) outer_cnt <= 0;
                   else          loop_cnt  <= 0;
                   pc <= pc + 1'b1;
                 end
@@ -145,7 +145,7 @@ module tt_um_example (
                   pc      <= pc + 1'b1;
                 end
               end else begin                    // JMP
-                pc <= instr[3:0];
+                pc <= instr[4:0];
               end
             end
           endcase

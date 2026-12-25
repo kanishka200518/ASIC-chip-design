@@ -15,7 +15,7 @@
 import re
 import sys
 
-MEM_SIZE = 16
+MEM_SIZE = 32
 
 
 def number(text, what, largest):
@@ -54,7 +54,7 @@ def encode(line, labels):
         outer = len(args) == 3
         if outer and args[2].lower() != "outer":
             raise ValueError(f"expected 'outer', not '{args[2]}'")
-        return 0x9000 | (count - 1) << 8 | outer << 4 | target
+        return 0x9000 | (count - 1) << 8 | outer << 5 | target
     if op == "pin":
         pin = number(args[0], "output pin", 3)
         level = args[1].lower()

@@ -311,7 +311,7 @@ async def test_i2c_write(dut):
 # programs/uart_stream.asm
 UART_STREAM = [0x0A08, 0x8400, 0x0208, 0xE207, 0x9703, 0x0A08, 0x8001]
 # programs/i2c_reg_write.asm
-I2C_REG = [0x88FF, 0x8A96, 0x8400, 0xF0DC, 0x8BFF, 0x8A96, 0x9703, 0x8996, 0x8B96, 0xC4B0, 0x8A96, 0x9212, 0x8896, 0x8BFF, 0x8900, 0x800F]
+I2C_REG = [0x88FF, 0x8A96, 0x8400, 0xF0DC, 0x8BFF, 0x8A96, 0x9703, 0x8996, 0x8B96, 0xC4B0, 0x8A96, 0x9222, 0x8896, 0x8BFF, 0x8900, 0x800F]
 
 
 async def give(dut, byte, mode):
@@ -403,3 +403,49 @@ async def test_i2c_register_write(dut):
         rx = int(dut.uo_out.value)
         acks = [(rx >> i) & 1 for i in (5, 6, 7)]
         assert acks == [0 if a else 1 for a in answers], acks
+
+
+# programs/i2c_read.asm (needs more than 16 instructions)
+I2C_READ = [0x88FF, 0x8A96, 0xF0DC, 0x8BFF, 0x8A96, 0x9702, 0x8996, 0x8B96, 0xC4B0, 0x8A96, 0x8996, 0x8B96, 0xC4B0, 0x8A96, 0x970A, 0x8996, 0x8BFF, 0x8A96, 0x8896, 0x8BFF, 0x8900, 0x8015]
+
+
+@cocotb.test()
+async def test_i2c_read(dut):
+    """A model I2C device is addressed and returns one byte."""
+    for data in (0x3C, 0xC9):
+        await start(dut, I2C_READ, 0xA1)
+        mode = 0b11000010  # msb first + open drain + run
+        sda = scl = 1
+        dut.uio_in.value = mode | 0b00110000
+        bits, falls, rises, device_low = [], 0, 0, False
+        starts, stops, master_ack = 0, 0, None
+        for _ in range(16000):
+            await FallingEdge(dut.clk)
+            oe = int(dut.uio_oe.value)
+            last_sda, last_scl = sda, scl
+            sda = 0 if (oe & 0x10) or device_low else 1
+            scl = 0 if oe & 0x20 else 1
+            if scl and last_scl and last_sda and not sda:
+                starts += 1
+            if scl and last_scl and sda and not last_sda:
+                stops += 1
+            if starts and scl and not last_scl:
+                rises += 1
+                if rises <= 8:
+                    bits.append(sda)
+                if rises == 18:
+                    master_ack = sda
+            if starts and last_scl and not scl:
+                falls += 1  # the first fall is the end of START
+                if falls == 9:
+                    device_low = True  # acknowledge the address
+                elif 10 <= falls <= 17:
+                    device_low = not (data >> (17 - falls)) & 1
+                else:
+                    device_low = False
+            dut.uio_in.value = mode | (sda << 4) | (scl << 5)
+        assert int("".join(map(str, bits)), 2) == 0xA1, bits
+        assert (starts, stops, master_ack) == (1, 1, 1), (starts, stops, master_ack)
+        dut.uio_in.value = mode | 0b00110100
+        await FallingEdge(dut.clk)
+        assert int(dut.uo_out.value) == data, hex(int(dut.uo_out.value))

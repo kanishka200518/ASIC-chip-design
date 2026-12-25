@@ -1,6 +1,6 @@
 ## How it works
 
-A small programmable pin engine that imitates serial protocols. It holds 16 instructions, loaded after the chip is made, so a new protocol is a new program.
+A small programmable pin engine that imitates serial protocols. It holds 32 instructions, loaded after the chip is made, so a new protocol is a new program.
 
 Instructions: `set`, `pin`, `out`, `in`, `wait`, `jmp`, `loop` and `pull`. Each one has exact, predictable timing. There is one transmit byte and one received byte. Open-drain mode supports buses such as I2C. An assembler (`tools/asm.py`) and example programs (`programs/`) are included.
 
