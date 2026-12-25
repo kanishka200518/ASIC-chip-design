@@ -43,7 +43,7 @@ pinout:
   uio[0]: "write strobe"
   uio[1]: "run"
   uio[2]: "show received byte"
-  uio[3]: ""
+  uio[3]: "load transmit byte"
   uio[4]: ""
   uio[5]: ""
   uio[6]: ""
