@@ -2,14 +2,19 @@
 
 // Tiny programmable pin engine: 16 instructions, held in flip-flops for now
 //   SET: bit15=0, bits14:11 = value for uo_out[3:0], bits10:0 = extra wait cycles
-//   JMP:  bits15:13=100, bits3:0 = target address
+//   JMP:  bits15:13=100, bit12=0, bit11=0, bits3:0 = target address
+//   LOOP: bits15:13=100, bit12=1, bits11:8 = count-1, bits3:0 = target address
+//   PIN:  bits15:13=100, bit12=0, bit11=1, bits10:9 = pin, bit8 = level,
+//         bits7:0 = extra cycles (changes one output, leaves the others)
+//   OUT:  bits15:13=111, bit12 = msb first, bits11:10 = pin,
+//         bits9:0 = extra cycles (sends the next bit of the transmit byte)
 //   WAIT: bits15:13=101, bit12 = level, bits11:3 = extra cycles, bits2:0 = ui pin
 //   IN:   bits15:13=110, bits12:3 = extra cycles, bits2:0 = ui pin
 //         (shifts the pin into the receive byte, least significant bit first)
 module tt_um_example (
     input  wire [7:0] ui_in,    // program byte when stopped, inputs when running
     output wire [7:0] uo_out,   // protocol outputs
-    input  wire [7:0] uio_in,   // [0] = write strobe, [1] = run, [2] = show rx byte
+    input  wire [7:0] uio_in,   // [0] = write strobe, [1] = run, [2] = show rx, [3] = load tx
     output wire [7:0] uio_out,
     output wire [7:0] uio_oe,
     input  wire       ena,
@@ -28,6 +33,8 @@ module tt_um_example (
   reg [7:0]  in_meta;    // two-stage synchroniser for the input pins
   reg [7:0]  in_sync;
   reg [7:0]  rx;         // received byte
+  reg [7:0]  tx;         // transmit byte, rotates as it is sent
+  reg [3:0]  loop_cnt;
 
   wire        wr_edge = wr_sync[1] & ~wr_sync[2];
   wire        run     = run_sync[1];
@@ -45,6 +52,8 @@ module tt_um_example (
       in_meta  <= 0;
       in_sync  <= 0;
       rx       <= 0;
+      tx       <= 0;
+      loop_cnt <= 0;
     end else begin
       in_meta  <= ui_in;
       in_sync  <= in_meta;
@@ -54,7 +63,10 @@ module tt_um_example (
         pc       <= 0;
         wait_cnt <= 0;
         pins     <= 0;
-        if (wr_edge) begin
+        loop_cnt <= 0;
+        if (wr_edge && uio_in[3]) begin
+          tx <= ui_in;
+        end else if (wr_edge) begin
           if (!waddr[0]) low_byte <= ui_in;
           else mem[waddr[4:1]] <= {ui_in, low_byte};
           waddr <= waddr + 1'b1;
@@ -80,7 +92,29 @@ module tt_um_example (
               wait_cnt <= {1'b0, instr[12:3]};
               pc       <= pc + 1'b1;
             end
-            default: pc <= instr[3:0];          // JMP
+            2'b11: begin                        // OUT
+              pins[instr[11:10]] <= instr[12] ? tx[7] : tx[0];
+              tx       <= instr[12] ? {tx[6:0], tx[7]} : {tx[0], tx[7:1]};
+              wait_cnt <= {1'b0, instr[9:0]};
+              pc       <= pc + 1'b1;
+            end
+            default: begin
+              if (instr[12]) begin              // LOOP
+                if (loop_cnt != instr[11:8]) begin
+                  loop_cnt <= loop_cnt + 1'b1;
+                  pc       <= instr[3:0];
+                end else begin
+                  loop_cnt <= 0;
+                  pc       <= pc + 1'b1;
+                end
+              end else if (instr[11]) begin     // PIN
+                pins[instr[10:9]] <= instr[8];
+                wait_cnt <= {3'b0, instr[7:0]};
+                pc       <= pc + 1'b1;
+              end else begin                    // JMP
+                pc <= instr[3:0];
+              end
+            end
           endcase
         end
       end
@@ -91,5 +125,5 @@ module tt_um_example (
   assign uio_out = 8'b0;
   assign uio_oe  = 8'b0;
 
-  wire _unused = &{ena, uio_in[7:3], 1'b0};
+  wire _unused = &{ena, uio_in[7:4], 1'b0};
 endmodule
