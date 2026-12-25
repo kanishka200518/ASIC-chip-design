@@ -5,6 +5,9 @@
     jmp  LABEL
     wait PIN high|low [, DELAY]  wait for ui[PIN], then DELAY extra cycles
     in   PIN [, DELAY]           read ui[PIN] into the received byte
+    pin  PIN, high|low [, DELAY] change one output only
+    out  PIN [, DELAY [, lsb|msb]]  send the next bit of the transmit byte
+    loop LABEL, COUNT            run the block COUNT times (no nesting)
     # comment          name:     label
 """
 import re
@@ -26,7 +29,8 @@ def number(text, what, largest):
 def encode(line, labels):
     op, *args = line.replace(",", " ").split()
     op = op.lower()
-    counts = {"set": (2,), "jmp": (1,), "wait": (2, 3), "in": (1, 2)}
+    counts = {"set": (2,), "jmp": (1,), "wait": (2, 3), "in": (1, 2),
+              "pin": (2, 3), "out": (1, 2, 3), "loop": (2,)}
     if op not in counts:
         raise ValueError(f"unknown instruction '{op}'")
     if len(args) not in counts[op]:
@@ -34,10 +38,30 @@ def encode(line, labels):
 
     if op == "set":
         return number(args[0], "value", 15) << 11 | number(args[1], "delay", 2047)
-    if op == "jmp":
+    if op in ("jmp", "loop"):
         if args[0] not in labels:
             raise ValueError(f"label '{args[0]}' is not defined")
-        return 0x8000 | number(str(labels[args[0]]), "jump target", MEM_SIZE - 1)
+        target = number(str(labels[args[0]]), "jump target", MEM_SIZE - 1)
+        if op == "jmp":
+            return 0x8000 | target
+        count = number(args[1], "count", 16)
+        if count == 0:
+            raise ValueError("count must be at least 1")
+        return 0x9000 | (count - 1) << 8 | target
+    if op == "pin":
+        pin = number(args[0], "output pin", 3)
+        level = args[1].lower()
+        if level not in ("high", "low"):
+            raise ValueError(f"level must be high or low, not '{args[1]}'")
+        delay = number(args[2], "delay", 255) if len(args) == 3 else 0
+        return 0x8800 | pin << 9 | (level == "high") << 8 | delay
+    if op == "out":
+        pin = number(args[0], "output pin", 3)
+        delay = number(args[1], "delay", 1023) if len(args) > 1 else 0
+        order = args[2].lower() if len(args) == 3 else "lsb"
+        if order not in ("lsb", "msb"):
+            raise ValueError(f"order must be lsb or msb, not '{args[2]}'")
+        return 0xE000 | (order == "msb") << 12 | pin << 10 | delay
 
     pin = number(args[0], "pin", 7)
     if op == "wait":
