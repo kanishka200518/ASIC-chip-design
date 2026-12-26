@@ -449,3 +449,82 @@ async def test_i2c_read(dut):
         dut.uio_in.value = mode | 0b00110100
         await FallingEdge(dut.clk)
         assert int(dut.uo_out.value) == data, hex(int(dut.uo_out.value))
+
+
+# programs/ws2812.asm
+WS2812 = [0x8400, 0x8917, 0xF017, 0x8819, 0x9701, 0x8000]
+# programs/dmx512.asm
+DMX512 = [0x07FF, 0x07FF, 0x07FF, 0x0ACF, 0x8400, 0x00EF, 0xE0EE, 0x9706, 0x09DF, 0x9324, 0x8000]
+# programs/ps2_rx.asm
+PS2_RX = [0xB000, 0xA000, 0xB000, 0xA000, 0xC001, 0xB000, 0x9703, 0xA000, 0xB000, 0xA000, 0xB000, 0x8000]
+
+
+async def record(dut, trace):
+    """Note uo[0] on every cycle, even while a byte is being handed over."""
+    while True:
+        await FallingEdge(dut.clk)
+        trace.append(int(dut.uo_out.value) & 1)
+
+
+@cocotb.test()
+async def test_ws2812(dut):
+    """One LED colour: check every pulse width."""
+    colour = [0x12, 0xF0, 0x81]
+    await start(dut, WS2812, colour[0])
+    trace, feed = [], colour[1:]
+    dut.uio_in.value = 0b10
+    cocotb.start_soon(record(dut, trace))
+    for _ in range(2400):
+        await FallingEdge(dut.clk)
+        if int(dut.uo_out.value) & 0x10 and feed:
+            await give(dut, feed.pop(0), 0b10)
+    highs = [len(run) for run in "".join(map(str, trace)).split("0") if run]
+    want = [48 if byte >> i & 1 else 24 for byte in colour for i in range(7, -1, -1)]
+    assert highs == want, highs
+
+
+@cocotb.test()
+async def test_dmx512(dut):
+    """Break, mark, then four slots at 240 cycles per bit."""
+    slots = [0x00, 0xFF, 0x4B, 0x80]
+    await start(dut, DMX512, slots[0])
+    dut.uio_in.value = 0b10
+    feed, trace = slots[1:], []
+    for _ in range(18000):
+        await FallingEdge(dut.clk)
+        out = int(dut.uo_out.value)
+        trace.append(out & 1)
+        if out & 0x10 and feed:
+            await give(dut, feed.pop(0), 0b10)
+            trace += [out & 1] * 6
+    t = trace.index(1)
+    assert t >= 6000, "break too short"
+    t += 720
+    for byte in slots:
+        t = trace.index(0, t)  # start bit
+        bits = [trace[t + 240 * i + 120] for i in range(11)]
+        assert bits == [0] + [byte >> i & 1 for i in range(8)] + [1, 1], bits
+        t += 240 * 10
+
+
+@cocotb.test()
+async def test_ps2_receive(dut):
+    """A model keyboard sends two scan codes."""
+    await start(dut, PS2_RX, 0)
+    dut.ui_in.value = 0b11
+    dut.uio_in.value = 0b10
+    await ClockCycles(dut.clk, 100)
+    await FallingEdge(dut.clk)
+    for code in (0x1C, 0xF0):
+        data = [code >> i & 1 for i in range(8)]
+        for bit in [0] + data + [1 - sum(data) % 2, 1]:
+            for clock in (1, 0):
+                dut.ui_in.value = bit << 1 | clock
+                await ClockCycles(dut.clk, 100)
+                await FallingEdge(dut.clk)
+        dut.ui_in.value = 0b11
+        await ClockCycles(dut.clk, 200)
+        dut.uio_in.value = 0b110
+        await FallingEdge(dut.clk)
+        assert int(dut.uo_out.value) == code, hex(int(dut.uo_out.value))
+        dut.uio_in.value = 0b10
