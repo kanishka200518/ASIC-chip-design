@@ -1,42 +1,88 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# Programmable Protocol Emulator
 
-- [Read the documentation for project](docs/info.md)
+An entry for the Jane Street Protocol Emulator ASIC Competition, built with Tiny Tapeout for IHP 130 nm CMOS5L.
 
-## What is Tiny Tapeout?
+**The protocol lives in the program, not in the silicon.** The chip runs short programs made of pin, timing and branch instructions. A new protocol means a new program, loaded after manufacture.
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+## Protocols shown (in simulation)
 
-To learn more and get started, visit https://tinytapeout.com.
+| Protocol | Program in `programs/` |
+|---|---|
+| UART send, receive, streaming | `uart_tx.asm`, `uart_tx_any.asm`, `uart_rx.asm`, `uart_stream.asm` |
+| SPI send, and send with receive | `spi_tx.asm`, `spi_duplex.asm` |
+| I2C write, register write, read | `i2c_write.asm`, `i2c_reg_write.asm`, `i2c_reg_write_checked.asm`, `i2c_read.asm` |
+| PS/2 keyboard receive | `ps2_rx.asm` |
+| DMX512 send | `dmx512.asm` |
+| WS2812 LED send | `ws2812.asm` |
+| Ping with timeout | `ping.asm` |
 
-## Set up your Verilog project
+PS/2, DMX512 and WS2812 were added without any hardware change.
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+## Architecture
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+```mermaid
+flowchart LR
+  host[Host: RP2350] -->|program bytes| mem[Program memory 32 x 16]
+  host -->|transmit byte| buf[TX buffer]
+  mem --> ctl[Control: PC, delay, loop and timeout counters]
+  pins_in[Input pins] --> sync[2-stage synchroniser] --> ctl
+  sync --> rx[RX shift register]
+  buf --> tx[TX shift register]
+  ctl --> tx
+  ctl --> rx
+  ctl --> out[Output register]
+  tx --> out
+  out --> uo[uo 0 to 3]
+  out --> od[Open-drain SDA, SCL]
+  rx --> host
+```
 
-## Enable GitHub actions to build the results page
+## Instruction set
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+Instructions are 16 bits. "Delay" means extra cycles, so an instruction with delay N takes N + 1 cycles.
 
-## Resources
+| Assembly | What it does | Largest delay |
+|---|---|---|
+| `set VALUE, DELAY` | Set all four outputs | 2047 |
+| `pin PIN, high/low, DELAY` | Change one output | 255 |
+| `out PIN, DELAY, lsb/msb` | Send the next transmit bit | 1023 |
+| `in PIN, DELAY` | Read one input bit | 1023 |
+| `wait PIN, high/low, DELAY` | Wait for an input level | 511 |
+| `jmp LABEL` | Jump | |
+| `loop LABEL, COUNT, outer` | Repeat up to 16 times; two levels | |
+| `jpin PIN, high/low, LABEL` | Jump if an input is at a level | |
+| `jtimeout LABEL` | Jump if the last wait gave up | |
+| `pull` | Wait for the next transmit byte | |
+| `timeout CYCLES` | Limit later waits; multiple of 64, up to 32704; 0 is off | |
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+`in` shifts least significant bit first unless `uio[7]` is high. Inputs pass through a two-stage synchroniser, so programs see them two cycles late.
 
-## What next?
+## Using it
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+Assemble a program:
+
+```bash
+python tools/asm.py programs/uart_tx_any.asm
+```
+
+This prints one 16-bit word per line. Loading, pin functions and modes are described in [docs/info.md](docs/info.md) and `info.yaml`.
+
+## Verification
+
+See [docs/verification.md](docs/verification.md).
+
+## Limitations
+
+- Nothing has been tested on silicon or with real devices.
+- 32 instructions; a single received byte; one transmit buffer.
+- No arithmetic, CRC, parity or comparison of received bytes.
+- Streaming needs `ui` for data, so it cannot be combined with protocol inputs on `ui`.
+- I2C clock stretching is not handled by the example programs.
+- Leaving a loop early keeps its counter partly used until the engine is stopped.
+- Very fast protocols such as 10 Mbit Ethernet are not supported.
+
+## Use of AI
+
+Claude (an AI model by Anthropic) wrote the Verilog, the tests, the assembler, the simulator, the example programs and the first draft of this documentation. I set up the repository, uploaded the changes, ran the GitHub flows, checked the results, and worked through instruction encoding and assembler design exercises.
