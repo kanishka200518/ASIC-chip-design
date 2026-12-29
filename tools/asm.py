@@ -10,6 +10,9 @@
     loop LABEL, COUNT [, outer]  run the block COUNT times; use 'outer' for
                                  a loop that contains another loop
     pull                         wait for the next transmit byte
+    jpin PIN, high|low, LABEL    jump if ui[PIN] is at that level
+    jtimeout LABEL               jump if the last wait gave up
+    timeout CYCLES               limit later waits (multiple of 64, 0 = off)
     # comment          name:     label
 """
 import re
@@ -32,7 +35,8 @@ def encode(line, labels):
     op, *args = line.replace(",", " ").split()
     op = op.lower()
     counts = {"set": (2,), "jmp": (1,), "wait": (2, 3), "in": (1, 2),
-              "pin": (2, 3), "out": (1, 2, 3), "loop": (2, 3), "pull": (0,)}
+              "pin": (2, 3), "out": (1, 2, 3), "loop": (2, 3), "pull": (0,),
+              "jpin": (3,), "jtimeout": (1,), "timeout": (1,)}
     if op not in counts:
         raise ValueError(f"unknown instruction '{op}'")
     if len(args) not in counts[op]:
@@ -40,6 +44,22 @@ def encode(line, labels):
 
     if op == "pull":
         return 0x8400
+    if op == "timeout":
+        cycles = number(args[0], "timeout", 511 * 64)
+        if cycles % 64:
+            raise ValueError(f"timeout {cycles} is not a multiple of 64")
+        return 0x8600 | cycles // 64
+    if op in ("jpin", "jtimeout"):
+        if args[-1] not in labels:
+            raise ValueError(f"label '{args[-1]}' is not defined")
+        target = number(str(labels[args[-1]]), "jump target", MEM_SIZE - 1)
+        if op == "jtimeout":
+            return 0x8100 | target
+        pin = number(args[0], "pin", 7)
+        level = args[1].lower()
+        if level not in ("high", "low"):
+            raise ValueError(f"level must be high or low, not '{args[1]}'")
+        return 0x8200 | (level == "high") << 8 | pin << 5 | target
     if op == "set":
         return number(args[0], "value", 15) << 11 | number(args[1], "delay", 2047)
     if op in ("jmp", "loop"):

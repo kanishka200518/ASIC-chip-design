@@ -18,6 +18,7 @@ class Model:
         self.rx = self.tx = self.tx_buf = self.tx_full = 0
         self.count = [0, 0]          # inner and outer loop counters
         self.od = 3
+        self.limit = self.waited = self.timed_out = 0
 
     @property
     def run(self):
@@ -37,6 +38,7 @@ class Model:
         if not run:
             self.pc = self.wait = self.pins = 0
             self.count, self.od = [0, 0], 3
+            self.limit = self.waited = self.timed_out = 0
             if load_tx:
                 self.tx = ui
             elif wr_edge:
@@ -73,6 +75,12 @@ class Model:
         if op == 1:                                      # WAIT
             if in_sync >> (i & 7) & 1 == i >> 12 & 1:
                 self._next("wait", i >> 3 & 0x1FF)
+                self.waited = self.timed_out = 0
+            elif self.limit and self.waited == self.limit * 64 - 1:
+                self._next("expired")
+                self.waited, self.timed_out = 0, 1
+            else:
+                self.waited += 1
         elif op == 2:                                    # IN
             bit = in_sync >> (i & 7) & 1
             if uio & 0x80:
@@ -99,18 +107,27 @@ class Model:
         elif i & 0x0800:                                 # PIN
             self._drive(i >> 9 & 3, i >> 8 & 1)
             self._next("pin", i & 0xFF)
-        elif i & 0x0400:                                 # PULL
-            if self.tx_full:
+        elif i & 0x0400:
+            if i & 0x0200:                               # TIMEOUT
+                self.limit = i & 0x1FF
+                self._next("timeout")
+            elif self.tx_full:                           # PULL
                 self.tx, self.tx_full = self.tx_buf, 0
                 self._next("pull")
         else:                                            # JMP
-            self.executed.add("jmp")
-            self.pc = i & 31
+            if i & 0x0200:
+                kind, take = "jpin", in_sync >> (i >> 5 & 7) & 1 == i >> 8 & 1
+            elif i & 0x0100:
+                kind, take = "jtimeout", self.timed_out
+            else:
+                kind, take = "jmp", 1
+            self.executed.add(kind)
+            self.pc = i & 31 if take else (self.pc + 1) & 31
 
     def outputs(self, uio):
         i = self.mem[self.pc]
         waiting = (self.run and self.wait == 0 and not self.tx_full
-                   and i >> 13 == 4 and i >> 10 & 7 == 1)
+                   and i >> 13 == 4 and i >> 9 & 15 == 2)
         uo = self.rx if uio & 4 else int(waiting) << 4 | self.pins
         oe = (~self.od & 3) << 4 if uio & 0x40 and self.run else 0
         return uo, oe

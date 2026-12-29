@@ -528,3 +528,62 @@ async def test_ps2_receive(dut):
         await FallingEdge(dut.clk)
         assert int(dut.uo_out.value) == code, hex(int(dut.uo_out.value))
         dut.uio_in.value = 0b10
+
+
+# programs/i2c_reg_write_checked.asm
+I2C_CHECKED = [0x88FF, 0x8A96, 0x8400, 0xF0DC, 0x8BFF, 0x8A96, 0x9703, 0x8996, 0x8B96, 0x830D, 0x8A96, 0x9222, 0x800E, 0x8D00, 0x8A96, 0x8896, 0x8BFF, 0x8900, 0x8012]
+# programs/ping.asm
+PING = [0x0A57, 0x0000, 0x87D5, 0xB000, 0x8107, 0x8B00, 0x8006, 0x8D00, 0x8008]
+
+
+@cocotb.test()
+async def test_i2c_stops_on_nack(dut):
+    """The transfer ends at the first byte that is not acknowledged."""
+    for answers, sent in (([True, True, True], 3), ([True, False, True], 2), ([False], 1)):
+        send = [0xA0, 0x10, 0x5C]
+        await start(dut, I2C_CHECKED, send[0])
+        mode = 0b01000010
+        sda = scl = 1
+        dut.uio_in.value = mode | 0b00110000
+        clocks, done_bytes, starts, stops, next_byte, device_low = 0, 0, 0, 0, 1, False
+        for _ in range(24000):
+            await FallingEdge(dut.clk)
+            oe = int(dut.uio_oe.value)
+            last_sda, last_scl = sda, scl
+            sda = 0 if (oe & 0x10) or device_low else 1
+            scl = 0 if oe & 0x20 else 1
+            if scl and last_scl and last_sda and not sda:
+                starts += 1
+            if scl and last_scl and sda and not last_sda:
+                stops += 1
+            if starts and scl and not last_scl:
+                clocks += 1
+            if last_scl and not scl:
+                if clocks == 8 and done_bytes < len(answers):
+                    device_low = answers[done_bytes]
+                elif clocks == 9:
+                    device_low, clocks = False, 0
+                    done_bytes += 1
+            dut.uio_in.value = mode | (sda << 4) | (scl << 5)
+            if int(dut.uo_out.value) & 0x10 and next_byte < 3:
+                await give(dut, send[next_byte], mode | (sda << 4) | (scl << 5))
+                next_byte += 1
+        assert (starts, stops) == (1, 1), (starts, stops)
+        assert done_bytes == sent, (done_bytes, sent)
+        assert bool(int(dut.uo_out.value) & 4) == (not all(answers))
+
+
+@cocotb.test()
+async def test_ping_reply_and_timeout(dut):
+    """With a reply uo[1] rises; without one the program gives up on time."""
+    for reply in (True, False):
+        await start(dut, PING, 0)
+        dut.uio_in.value = 0b10
+        await ClockCycles(dut.clk, 1000)
+        await FallingEdge(dut.clk)
+        assert int(dut.uo_out.value) == 0, "should still be waiting"
+        if reply:
+            dut.ui_in.value = 1
+        await ClockCycles(dut.clk, 30000)
+        await FallingEdge(dut.clk)
+        assert int(dut.uo_out.value) == (2 if reply else 4), int(dut.uo_out.value)

@@ -13,7 +13,8 @@ from sim import Model  # noqa: E402
 
 def random_instruction(r):
     """Any instruction, with short delays so that programs make progress."""
-    kind = r.choice(["set", "jmp", "loop", "pull", "pin", "wait", "in", "out"])
+    kind = r.choice(["set", "jmp", "loop", "pull", "pin", "wait", "in", "out",
+                     "jpin", "jtimeout", "timeout"])
     pin, level, delay = r.randrange(8), r.randrange(2), r.randrange(4)
     target = r.randrange(32)
     if kind == "set":
@@ -24,6 +25,12 @@ def random_instruction(r):
         return 0x9000 | r.randrange(4) << 8 | r.randrange(2) << 5 | target
     if kind == "pull":
         return 0x8400
+    if kind == "jpin":
+        return 0x8200 | level << 8 | pin << 5 | target
+    if kind == "jtimeout":
+        return 0x8100 | target
+    if kind == "timeout":
+        return 0x8600 | r.randrange(3)
     if kind == "pin":
         return 0x8800 | (pin & 3) << 9 | level << 8 | delay
     if kind == "wait":
@@ -71,18 +78,20 @@ async def test_random_programs(dut):
                     await tick(byte, strobe)
 
         ui, mode, strobe, load = 0, r.randrange(4) << 6, 0, 8
+        activity = r.choice([0.0, 0.01, 0.3])  # quiet inputs let waits time out
         for _ in range(400):
-            if r.random() < 0.3:
+            if r.random() < activity:
                 ui = r.randrange(256)
             if r.random() < 0.15:
                 strobe ^= 1                    # hand over transmit bytes
             run = 0 if r.random() < 0.01 else 2
             show = 4 if r.random() < 0.05 else 0
-            lines = r.randrange(4) << 4        # open-drain input pins
+            lines = (r.randrange(4) if activity == 0.3 else 0) << 4  # open-drain pins
             uio = mode | lines | load | show | run | strobe
             await tick(ui, uio)
             check(number, uio)
 
-    missing = {"set", "jmp", "loop", "pull", "pin", "wait", "in", "out"} - model.executed
+    missing = {"set", "jmp", "loop", "pull", "pin", "wait", "in", "out",
+               "jpin", "jtimeout", "timeout", "expired"} - model.executed
     assert not missing, f"never executed: {missing}"
     dut._log.info("%d random programs, %d cycles, all matching", programs, cycle)

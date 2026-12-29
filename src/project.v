@@ -2,10 +2,14 @@
 
 // Tiny programmable pin engine: 32 instructions, held in flip-flops for now
 //   SET: bit15=0, bits14:11 = value for uo_out[3:0], bits10:0 = extra wait cycles
-//   JMP:  bits15:13=100, bit12=0, bit11=0, bits4:0 = target address
+//   JMP:  bits15:13=100, bits12:10=000, bits4:0 = target address
+//         bit9=1: jump only if ui pin bits7:5 equals bit8
+//         bit9=0, bit8=1: jump only if the last WAIT timed out
+//   TIMEOUT: bits15:13=100, bits12:10=001, bit9=1, bits8:0 = limit for every
+//         later WAIT, in units of 64 cycles (0 = wait for ever)
 //   LOOP: bits15:13=100, bit12=1, bits11:8 = count-1, bit5 = outer counter,
 //         bits4:0 = target address
-//   PULL: bits15:13=100, bit12=0, bit11=0, bit10=1: wait for a new transmit
+//   PULL: bits15:13=100, bits12:10=001, bit9=0: wait for a new transmit
 //         byte; uo[4] is high while waiting
 //   PIN:  bits15:13=100, bit12=0, bit11=1, bits10:9 = pin, bit8 = level,
 //         bits7:0 = extra cycles (changes one output, leaves the others)
@@ -46,14 +50,20 @@ module tt_um_example (
   reg [7:0]  tx_buf;     // next byte from the host
   reg        tx_full;    // tx_buf has not been pulled yet
   reg [1:0]  od;         // open-drain lines, 1 = released
+  reg [8:0]  limit;      // WAIT time limit, in units of 64 cycles
+  reg [14:0] waited;     // cycles spent in the current WAIT
+  reg        timed_out;  // the last WAIT gave up
 
   wire        wr_edge = wr_sync[1] & ~wr_sync[2];
   wire        run     = run_sync[1];
   wire [15:0] instr   = mem[pc];
 
-  wire is_pull = instr[15:13] == 3'b100 && instr[12:10] == 3'b001;
+  wire is_pull = instr[15:13] == 3'b100 && instr[12:9] == 4'b0010;
   wire need_byte = run && wait_cnt == 0 && is_pull && !tx_full;
   wire [3:0] count = instr[5] ? outer_cnt : loop_cnt;
+  wire       expired = limit != 0 && waited == {limit, 6'b0} - 15'd1;
+  wire       take_jump = instr[9] ? in_sync[instr[7:5]] == instr[8]
+                                  : !instr[8] || timed_out;
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -73,6 +83,9 @@ module tt_um_example (
       outer_cnt <= 0;
       tx_buf   <= 0;
       tx_full  <= 0;
+      limit    <= 0;
+      waited   <= 0;
+      timed_out <= 0;
     end else begin
       in_meta  <= uio_in[6] ? {ui_in[7:2], uio_in[5:4]} : ui_in;
       in_sync  <= in_meta;
@@ -85,6 +98,9 @@ module tt_um_example (
         loop_cnt <= 0;
         outer_cnt <= 0;
         od       <= 2'b11;
+        limit    <= 0;
+        waited   <= 0;
+        timed_out <= 0;
         if (wr_edge && uio_in[3]) begin
           tx <= ui_in;
         end else if (wr_edge) begin
@@ -105,8 +121,16 @@ module tt_um_example (
           case (instr[14:13])
             2'b01: begin                        // WAIT
               if (in_sync[instr[2:0]] == instr[12]) begin
-                wait_cnt <= {2'b0, instr[11:3]};
-                pc       <= pc + 1'b1;
+                wait_cnt  <= {2'b0, instr[11:3]};
+                pc        <= pc + 1'b1;
+                waited    <= 0;
+                timed_out <= 0;
+              end else if (expired) begin
+                pc        <= pc + 1'b1;
+                waited    <= 0;
+                timed_out <= 1'b1;
+              end else begin
+                waited    <= waited + 1'b1;
               end
             end
             2'b10: begin                        // IN
@@ -138,14 +162,17 @@ module tt_um_example (
                 if (!instr[10]) od[instr[9]] <= instr[8];
                 wait_cnt <= {3'b0, instr[7:0]};
                 pc       <= pc + 1'b1;
-              end else if (instr[10]) begin     // PULL
-                if (tx_full) begin
+              end else if (instr[10]) begin
+                if (instr[9]) begin             // TIMEOUT
+                  limit <= instr[8:0];
+                  pc    <= pc + 1'b1;
+                end else if (tx_full) begin     // PULL
                   tx      <= tx_buf;
                   tx_full <= 0;
                   pc      <= pc + 1'b1;
                 end
               end else begin                    // JMP
-                pc <= instr[4:0];
+                pc <= take_jump ? instr[4:0] : pc + 1'b1;
               end
             end
           endcase
