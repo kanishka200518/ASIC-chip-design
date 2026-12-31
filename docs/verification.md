@@ -18,15 +18,15 @@ The GitHub flow reruns the tests on the gate-level netlist (`gl_test`) and runs 
 
 ## Timing and area
 
-Measured on the 8x4 build before branching and timeouts were added:
+From the 8x4 build that includes branching and timeouts:
 
 | Item | Result |
 |---|---|
 | Clock target | 60 MHz |
-| Worst setup slack | +5.94 ns |
-| Worst hold slack | +0.12 ns |
-| Core area used | about 6% |
-| Flip-flops | 607 |
+| Worst setup slack | +6.00 ns |
+| Worst hold slack | +0.13 ns |
+| Core area used | about 6.3% |
+| Flip-flops | 632 |
 
 These are tool estimates, not silicon measurements.
 

@@ -22,7 +22,7 @@
 // Open-drain mode (uio[6] high), for buses such as I2C:
 //   outputs 0 and 1 also control uio[4] (SDA) and uio[5] (SCL): 0 pulls the
 //   line low, 1 releases it. Inputs 0 and 1 then read uio[4] and uio[5].
-module tt_um_example (
+module tt_um_kanishka200518_protocol (
     input  wire [7:0] ui_in,    // program byte when stopped, inputs when running
     output wire [7:0] uo_out,   // protocol outputs
     input  wire [7:0] uio_in,   // [3:0] control, [5:4] open-drain lines, [7:6] modes
