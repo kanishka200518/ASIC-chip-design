@@ -1,0 +1,9 @@
+# yosys formal/run.ys   (run from the repository root)
+read_verilog -sv -formal -DFORMAL src/project.v
+prep -top tt_um_kanishka200518_protocol -flatten
+memory -nomap
+memory_map
+async2sync
+dffunmap
+opt_clean
+sat -tempinduct -prove-asserts -set-assumes -seq 2 -maxsteps 10 -verify

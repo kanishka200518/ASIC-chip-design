@@ -1,36 +1,31 @@
 # Verification
 
-## Directed tests (`test/test.py`)
+## Directed tests (`test/test.py`, `test/test_engines.py`)
 
-16 cocotb tests run the protocol programs against small models of the other device and check the bits and, where it matters, the cycle counts. They include a UART sender about 3% fast and slow, I2C devices that do and do not acknowledge, and a ping with and without a reply.
+21 cocotb tests run protocol programs against small models of the other device. Five cover the new features: FIFO order and overflow, full-duplex UART, the UART to SPI bridge, I2C clock stretching and 1-Wire presence.
 
 ## Random tests (`test/test_random.py`)
 
-`tools/sim.py` is a cycle-accurate Python reference model. The test loads 150 programs of random instructions, drives random inputs for 400 cycles each, and compares the outputs and open-drain controls on every cycle. It fails if any instruction kind, or a wait timeout, never occurs.
+`tools/sim.py` is a cycle-accurate Python reference model. The test loads 150 programs of random instructions, with and without engine B, and compares the outputs and open-drain controls on every cycle. It fails if any instruction kind, a wait timeout or a FIFO overflow never occurs. Two further runs of 800 programs each found no mismatch.
 
-Longer runs outside CI, with 2400 programs and two other seeds, found no mismatch. In an earlier version, two bugs planted in a copy of the hardware were detected as a mismatch.
+## Planted bugs
 
-Limits: the model was written to match the Verilog, by the same author. It finds differences between the two, not a shared wrong idea. There is no formal verification.
+Six bugs were put into copies of the hardware one at a time (host byte priority, push into a full FIFO, output ownership, serial read length, open-drain combining, link waiting). The tests caught all six.
 
-## Built circuit
+## Formal proofs (`formal/run.ys`)
 
-The GitHub flow reruns the tests on the gate-level netlist (`gl_test`) and runs Tiny Tapeout's precheck.
+Proven by induction with Yosys:
+
+- An engine in a delay stays on the same instruction and counts down by one.
+- Engine B stays at address 0 while it has no program.
+- Neither FIFO holds more than 4 bytes.
+
+Run with `yosys formal/run.ys`. These cover three properties, not the whole design.
+
+## Limits
+
+The model and the Verilog have the same author, so they could share a wrong idea.
 
 ## Timing and area
 
-From the 8x4 build that includes branching and timeouts:
-
-| Item | Result |
-|---|---|
-| Clock target | 60 MHz |
-| Worst setup slack | +6.00 ns |
-| Worst hold slack | +0.13 ns |
-| Core area used | about 6.3% |
-| Flip-flops | 632 |
-
-These are tool estimates, not silicon measurements.
-
-## Lessons
-
-- The official CMOS5L SRAM example failed its power-connectivity check with the tool version used, so program memory is built from flip-flops.
-- Random testing showed that inputs changing too often never let a wait time out. Some runs now keep inputs still.
+Not yet measured for this version. Check the GDS workflow reports: clock target 60 MHz.

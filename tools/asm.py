@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assembler for the pin engine.  Usage: python asm.py program.asm
+"""Assembler for the pin engine.  Usage: python asm.py engine_a.asm [engine_b.asm]
 
     set  VALUE, DELAY            drive uo[3:0], then wait DELAY extra cycles
     jmp  LABEL
@@ -9,7 +9,9 @@
     out  PIN [, DELAY [, lsb|msb]]  send the next bit of the transmit byte
     loop LABEL, COUNT [, outer]  run the block COUNT times; use 'outer' for
                                  a loop that contains another loop
-    pull                         wait for the next transmit byte
+    pull                         wait for the next transmit byte from the host
+    pull link                    wait for a byte pushed by the other engine
+    push                         put the received byte into the FIFO
     jpin PIN, high|low, LABEL    jump if ui[PIN] is at that level
     jtimeout LABEL               jump if the last wait gave up
     timeout CYCLES               limit later waits (multiple of 64, 0 = off)
@@ -35,15 +37,21 @@ def encode(line, labels):
     op, *args = line.replace(",", " ").split()
     op = op.lower()
     counts = {"set": (2,), "jmp": (1,), "wait": (2, 3), "in": (1, 2),
-              "pin": (2, 3), "out": (1, 2, 3), "loop": (2, 3), "pull": (0,),
+              "pin": (2, 3), "out": (1, 2, 3), "loop": (2, 3), "pull": (0, 1), "push": (0,),
               "jpin": (3,), "jtimeout": (1,), "timeout": (1,)}
     if op not in counts:
         raise ValueError(f"unknown instruction '{op}'")
     if len(args) not in counts[op]:
         raise ValueError(f"wrong number of operands for '{op}'")
 
+    if op == "push":
+        return 0x8500
     if op == "pull":
-        return 0x8400
+        if not args:
+            return 0x8400
+        if args[0].lower() != "link":
+            raise ValueError(f"expected 'link', not '{args[0]}'")
+        return 0x8480
     if op == "timeout":
         cycles = number(args[0], "timeout", 511 * 64)
         if cycles % 64:
@@ -133,11 +141,17 @@ def assemble(source):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
-    with open(sys.argv[1]) as f:
-        try:
-            for word in assemble(f.read()):
-                print(f"{word:04x}")
-        except ValueError as err:
-            sys.exit(str(err))
+    programs = []
+    for name in sys.argv[1:]:
+        with open(name) as f:
+            try:
+                programs.append(assemble(f.read()))
+            except ValueError as err:
+                sys.exit(f"{name}:\n{err}")
+    if len(programs) == 2:  # engine B starts at word 32, so pad engine A
+        programs[0] += [0x8000] * (MEM_SIZE - len(programs[0]))
+    for words in programs:
+        for word in words:
+            print(f"{word:04x}")
